@@ -89,8 +89,14 @@ verify_surface_grid_level (const ERF& erf, int lev, const SurfaceCouplingNames& 
     const BoxArray& ba = erf.boxArray(lev);
     const Box& domain  = erf.Geom(lev).Domain();
     const int domain_nz = domain.length(2);
+    // PARTIALZ (2026-12-14, flare_partialz only): a refined level may stop below the domain
+    // top, as long as every box starts on the ground and all boxes share one top, so each
+    // column still lives in one box (one surface slab per box). The fire code limits its
+    // column loops to that top (ERF_FireAtmCoupling.H, ERF_FireLayer.cpp m_nz).
+    const int ba_khi = ba.minimalBox().bigEnd(2);
     for (int i = 0; i < ba.size(); ++i) {
-        if (ba[i].length(2) != domain_nz) {
+        const bool partial_ok = (lev > 0) && ba[i].smallEnd(2) == domain.smallEnd(2) && ba[i].bigEnd(2) == ba_khi;
+        if (ba[i].length(2) != domain_nz && !partial_ok) {
             Abort(tag + " Cannot decompose in z direction. Every box on level " + std::to_string(lev)
                   + " must span the level's full height, since the " + grid + " pairs one surface slab "
                     "with each box: leave amr.no_box_split_dir at its default "

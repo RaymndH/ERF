@@ -7,6 +7,7 @@
 
 #include <string>
 #include <vector>
+#include <cmath>
 
 FireCouplingParams
 FireCouplingParams::read ()
@@ -85,5 +86,26 @@ FireCouplingParams::read ()
             fail("erf.fire.smoke_emission_factor needs erf.fire.smoke_enable = true");
         }
     }
+#ifdef ERF_DEBRIS_BINS
+    pp.query("debris_emission_factor", c.debris_emission_factor);
+    nonneg("debris_emission_factor", c.debris_emission_factor);
+    c.debris_bin_fractions.assign(ERF_DEBRIS_BINS, amrex::Real(1.0) / ERF_DEBRIS_BINS);
+    pp.queryarr("debris_bin_fractions", c.debris_bin_fractions);
+    c.debris_settling_velocity.assign(ERF_DEBRIS_BINS, amrex::Real(0.0));
+    pp.queryarr("debris_settling_velocity", c.debris_settling_velocity);
+    if (static_cast<int>(c.debris_bin_fractions.size()) != ERF_DEBRIS_BINS ||
+        static_cast<int>(c.debris_settling_velocity.size()) != ERF_DEBRIS_BINS) {
+        fail("erf.fire.debris_bin_fractions and debris_settling_velocity need one value per bin ("
+             + std::to_string(ERF_DEBRIS_BINS) + ", ERF_DEBRIS_BINS)");
+    }
+    amrex::Real fsum = 0;
+    for (auto f : c.debris_bin_fractions) { nonneg("debris_bin_fractions", f); fsum += f; }
+    if (std::abs(fsum - 1.0) > 1.0e-3) { fail("erf.fire.debris_bin_fractions must sum to 1"); }
+    for (auto v : c.debris_settling_velocity) { nonneg("debris_settling_velocity", v); }
+    if (!c.smoke_enable) { fail("ERF_DEBRIS_BINS build: the debris bins follow the smoke source; set erf.fire.smoke_enable = true"); }
+    amrex::Print() << "[FIRE] debris bins: " << ERF_DEBRIS_BINS << ", EF " << c.debris_emission_factor << ", v_s (m/s at 1.225 kg/m3)";
+    for (auto v : c.debris_settling_velocity) { amrex::Print() << " " << v; }
+    amrex::Print() << "\n";
+#endif
     return c;
 }

@@ -4228,7 +4228,10 @@ SurfaceLayer::read_custom_roughness (const int& lev,
             if (!is_eb && gtbx.smallEnd(2) != klo) { continue; }
 
             // Match the horizontal roughness map at the legacy node-like coordinates.
-            Real tol = Real(1.0e-4);
+            // Relative to the grid spacing: an absolute 1e-4 m is below float spacing at tens of km, so a
+            // file written in float32 misses every node in double precision (and vice versa), and a miss
+            // leaves z0 = 0 (the not-found check is a debug-only assert), which makes log(z/z0) blow up.
+            Real tol = Real(1.0e-3) * amrex::min(m_geom[lev].CellSize(0), m_geom[lev].CellSize(1));
             auto dx = m_geom[lev].CellSizeArray();
             auto ProbLoArr = m_geom[lev].ProbLoArray();
             int ilo = m_geom[lev].Domain().smallEnd(0);

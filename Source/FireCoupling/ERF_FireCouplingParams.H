@@ -3,6 +3,7 @@
 
 #include <AMReX_REAL.H>
 #include <string>
+#include <vector>
 
 /**
  * @file ERF_FireCouplingParams.H
@@ -51,6 +52,14 @@ struct FireCouplingParams
     bool        smoke_enable          = false;
     /// erf.fire.smoke_emission_factor: kg smoke per kg fuel burned [-]
     amrex::Real smoke_emission_factor = 0.02;
+#ifdef ERF_DEBRIS_BINS
+    /// erf.fire.debris_emission_factor: kg radar debris per kg fuel burned, all bins [-]
+    amrex::Real debris_emission_factor = 0.01;
+    /// erf.fire.debris_bin_fractions: mass share of each bin (sum 1; default equal)
+    std::vector<amrex::Real> debris_bin_fractions;
+    /// erf.fire.debris_settling_velocity: fall speed per bin at 1.225 kg/m3 [m/s], scaled sqrt(1.225/rho)
+    std::vector<amrex::Real> debris_settling_velocity;
+#endif
     /// erf.fire.fire_debug: debug output of the coupling
     bool        fire_debug            = false;
 

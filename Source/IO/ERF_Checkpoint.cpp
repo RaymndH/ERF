@@ -1916,6 +1916,7 @@ ERF::ReadCheckpointFile ()
             "SBM restart requires an exact compact core component count");
     }
 
+    bool add_dust_slots = false;
     // The passive-scalar block of the writer (ScalarLayout): a different
     // NSCALARS means a build with or without the fire coupling's smoke scalar,
     // or with another number of dust scalars, whose components would be read
@@ -1932,6 +1933,21 @@ ERF::ReadCheckpointFile ()
         ParallelDescriptor::Bcast(&nsc, 1, ParallelDescriptor::IOProcessorNumber());
         const bool recorded = (nsc >= 0);
         if (!recorded) { nsc = 1; }
+        // erf.restart_add_dust_scalars (2026-12-11, debris build): a checkpoint
+        // written without the dust/debris slots; they start at zero and the
+        // smoke and moisture components move up by NSCALARS_DUST
+        {
+            ParmParse pp_add("erf");
+            pp_add.query("restart_add_dust_scalars", add_dust_slots);
+        }
+        if (add_dust_slots) {
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(NSCALARS_DUST > 0 && nsc == NSCALARS - NSCALARS_DUST
+                                             && chk_ncomp_cons == ncomp_cons - NSCALARS_DUST,
+                "erf.restart_add_dust_scalars needs a checkpoint written with NSCALARS - NSCALARS_DUST scalars");
+            amrex::Print() << "[RESTART] adding " << NSCALARS_DUST << " zero dust/debris scalar(s) to "
+                           << restart_chkfile << "\n";
+            nsc = NSCALARS;
+        }
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(nsc == NSCALARS,
             ("Checkpoint " + restart_chkfile + " was written with " + std::to_string(nsc)
              + " passive scalar(s)" + (recorded ? "" : " (it records no scalar layout, so it predates the"
@@ -1941,7 +1957,7 @@ ERF::ReadCheckpointFile ()
     }
 
     // NOTE: QKE was removed so this is for backward compatibility
-    AMREX_ALWAYS_ASSERT_WITH_MESSAGE((chk_ncomp_cons==ncomp_cons) || ((chk_ncomp_cons-1)==ncomp_cons),
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(add_dust_slots || (chk_ncomp_cons==ncomp_cons) || ((chk_ncomp_cons-1)==ncomp_cons),
         ("Checkpoint has " + std::to_string(chk_ncomp_cons) + " conserved components, this build "
          + std::to_string(ncomp_cons) + ": was it written by a build with other modules (fire, dust, moisture)?").c_str());
     //
@@ -1972,7 +1988,16 @@ ERF::ReadCheckpointFile ()
     for (int lev = 0; lev <= finest_level; ++lev)
     {
         // NOTE: For backward compatibility (chk file has QKE)
-        if ((chk_ncomp_cons-1)==ncomp_cons) {
+        if (add_dust_slots) {
+            MultiFab cons(ba_chkfile[lev],dm_chkfile[lev],chk_ncomp_cons,0);
+            VisMF::Read(cons, MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "Cell"));
+            const int n_lo = RhoScalar_comp + 1;                     // through the base scalar
+            vars_new[lev][Vars::cons].setVal(0.0_rt);
+            vars_new[lev][Vars::cons].ParallelCopy(cons, 0, 0, n_lo, IntVect(0), IntVect(0));
+            vars_new[lev][Vars::cons].ParallelCopy(cons, n_lo, n_lo + NSCALARS_DUST, chk_ncomp_cons - n_lo,
+                                                   IntVect(0), IntVect(0));
+            vars_new[lev][Vars::cons].setBndry(bogus_large_value);
+        } else if ((chk_ncomp_cons-1)==ncomp_cons) {
             MultiFab cons(ba_chkfile[lev],dm_chkfile[lev],chk_ncomp_cons,0);
             VisMF::Read(cons, MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "Cell"));
 

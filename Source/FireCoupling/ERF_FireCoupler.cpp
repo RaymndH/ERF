@@ -339,6 +339,50 @@ FireCoupler::add_sources (MultiFab& cc_source,
             m_params.fire_debug,
             step);
     }
+#ifdef ERF_DEBRIS_BINS
+    // Radar-debris bins (2026-12-11): each bin is emitted like the smoke, with
+    // fraction_b * debris_emission_factor in place of the smoke factor, and falls
+    // at a fixed speed v_b sqrt(1.225 / rho). Settling is first-order upwind in k:
+    // the flux through the bottom face of cell k is rho q_k v_k (downward), so a
+    // cell gains its upper neighbour's flux and loses its own; the k = 0 flux
+    // leaves through the ground (deposition). Fire level only: the coarse level
+    // outside the refined box advects the bins without settling.
+    if (m_params.smoke_enable && m_Q_atm_prev) {
+        for (int b = 0; b < ERF_DEBRIS_BINS; ++b) {
+            inject_smoke_from_fire(cc_source, *m_Q_atm_prev, z_phys_nd, geom,
+                                   m_params.debris_emission_factor * m_params.debris_bin_fractions[b],
+                                   m_engine->smoke_heat_per_kg(), RhoDust_comp + b, false, step);
+        }
+    }
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(z_phys_nd != nullptr, "[FIRE] debris settling needs z_phys_nd");
+    {
+        const int khi = geom.Domain().bigEnd(2);
+        for (int b = 0; b < ERF_DEBRIS_BINS; ++b) {
+            const Real v0 = m_params.debris_settling_velocity[b];
+            if (!(v0 > 0.0_rt)) continue;
+            const int nc = RhoDust_comp + b;
+            for (MFIter mfi(cc_source, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                const Box& bx = mfi.tilebox();
+                auto src = cc_source.array(mfi);
+                auto S   = S_old.const_array(mfi);
+                auto znd = z_phys_nd->const_array(mfi);
+                ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    auto flux = [&] (int kk) -> Real {      // downward flux through the bottom face of cell kk
+                        const Real rho = amrex::max(S(i,j,kk,Rho_comp), 1.0e-3_rt);
+                        return amrex::max(S(i,j,kk,nc), 0.0_rt) * v0 * std::sqrt(1.225_rt / rho);
+                    };
+                    Real dz = 0.25_rt * ( (znd(i,  j,  k+1) - znd(i,  j,  k))
+                                        + (znd(i+1,j,  k+1) - znd(i+1,j,  k))
+                                        + (znd(i,  j+1,k+1) - znd(i,  j+1,k))
+                                        + (znd(i+1,j+1,k+1) - znd(i+1,j+1,k)) );
+                    dz = amrex::max(dz, 1.0_rt);
+                    const Real f_in = (k < khi) ? flux(k+1) : 0.0_rt;
+                    src(i,j,k,nc) += (f_in - flux(k)) / dz;
+                });
+            }
+        }
+    }
+#endif
 }
 
 void

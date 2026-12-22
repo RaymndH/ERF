@@ -383,6 +383,15 @@ function(build_erf_lib erf_lib_name)
     message(FATAL_ERROR "ERF_FLOOD_ENGINE_DIRS is set but ERF_ENABLE_FLOOD is OFF")
   endif()
 
+  # Radar-debris (pyrometeor) bins without the dust model (2026-12-11, flare_presheat debris build):
+  # ERF_DEBRIS_BINS = N passive scalars in the dust slots, emitted with the fire smoke and settled at
+  # fixed fall speeds by the fire coupler (ERF_FireCoupler.cpp)
+  if(ERF_DEBRIS_BINS)
+    if(ERF_ENABLE_DUST)
+      message(FATAL_ERROR "ERF_DEBRIS_BINS uses the dust slots; build it without ERF_ENABLE_DUST")
+    endif()
+    target_compile_definitions(${erf_lib_name} PUBLIC ERF_DEBRIS_BINS=${ERF_DEBRIS_BINS} ERF_NUM_DUST_SCALARS=${ERF_DEBRIS_BINS})
+  endif()
   if(ERF_ENABLE_DUST)
     # The dust scalars sit in the conserved state after the base scalar
     # (ERF_IndexDefines.H), so their number is fixed when ERF is compiled

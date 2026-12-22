@@ -1057,6 +1057,39 @@ Radiation::mf_to_buffers (iMultiFab* lmask,
     {
         t_lev_tab(icol,0) = t_sfc_tab(icol);
     });
+
+    // Keep the pressure of every column decreasing with height before RRTMGP sees it (local fix).
+    // p_lev comes from averaging the cell-centred EOS pressure to the faces, the lowest face with
+    // the ghost cell below the ground; where the state has a slightly non-hydrostatic bottom cell
+    // (p_lay[0] <= p_lay[1], seen on a 111 m nest in single precision) two faces coincide, a layer
+    // has zero pressure thickness and RRTMGP returns NaN fluxes and heating for the whole column.
+    // Each layer keeps at least 5 % of its hydrostatic thickness, rho g dz / 20, and p_lay stays
+    // between its faces.
+    {
+        const int ncol_ = m_ncol, nlay_ = m_nlay;
+        Table2D<Real,Order::C> pl(p_lay.data(), {0,0}, {ncol_, nlay_});
+        Table2D<Real,Order::C> pv(p_lev.data(), {0,0}, {ncol_, nlay_+1});
+        Table2D<Real,Order::C> rl(r_lay.data(), {0,0}, {ncol_, nlay_});
+        Table2D<Real,Order::C> zd(z_del.data(), {0,0}, {ncol_, nlay_});
+        Gpu::Buffer<int> nfix({0});
+        int* nfix_p = nfix.data();
+        ParallelFor(ncol_, [=] AMREX_GPU_DEVICE (int icol) noexcept
+        {
+            int fixed = 0;
+            for (int k = 0; k < nlay_; ++k) {
+                const Real dpmin = Real(0.05) * rl(icol,k) * Real(9.81) * zd(icol,k);
+                if (pv(icol,k+1) > pv(icol,k) - dpmin) { pv(icol,k+1) = pv(icol,k) - dpmin; fixed = 1; }
+                const Real pc = amrex::min(amrex::max(pl(icol,k), pv(icol,k+1)), pv(icol,k));
+                if (pc != pl(icol,k)) { pl(icol,k) = pc; fixed = 1; }
+            }
+            if (fixed) { Gpu::Atomic::Add(nfix_p, 1); }
+        });
+        int nf = *(nfix.copyToHost());
+        if (nf > 0) {
+            std::printf("Radiation level %d rank %d: made the pressure monotonic in %d of %d columns\n",
+                        m_lev, ParallelDescriptor::MyProc(), nf, ncol_);
+        }
+    }
 }
 
 
