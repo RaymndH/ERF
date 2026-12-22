@@ -1866,6 +1866,7 @@ ERF::post_timestep (int nstep, double time, double dt_lev0)
             sbm_synchronize_levels(nstep);
         }
     }
+    else if (core_feedback && finest_level > 0) { core_feedback_from_finer(0); }
 
     if (cloud_chamber_budget && sbm_moisture) {
         report_cloud_chamber_budget();
@@ -5772,6 +5773,10 @@ ERF::ReadParameters ()
         pp.queryAdd("cf_set_width", cf_set_width);
         pp.queryAdd("perturbational_interpolation", perturbational_interp);
         pp.queryAdd("perturbational_average_down", perturbational_avgdown);
+        pp.query("core_feedback", core_feedback);
+        pp.query("core_feedback_band", core_feedback_band);
+        pp.query("core_feedback_taper", core_feedback_taper);
+        pp.query("core_feedback_log_int", core_feedback_log_int);
 
         // AmrMesh iterate on grids?
         bool iterate(true);
@@ -6318,6 +6323,23 @@ ERF::ParameterSanityChecks ()
 
     if (solverChoice.coupling_type == CouplingType::TwoWay && cf_width > 0) {
         Abort("For two-way coupling you must set cf_width = 0");
+    }
+
+    if (core_feedback) {
+        if (solverChoice.coupling_type != CouplingType::OneWay) {
+            Abort("erf.core_feedback needs erf.coupling_type = OneWay");
+        }
+        if (SolverChoice::terrain_type == TerrainType::EB) {
+            Abort("erf.core_feedback does not support erf.terrain_type = EB");
+        }
+        for (int lev = 0; lev <= max_level; ++lev) {
+            if (solverChoice.compressibility_type[lev] != CompressibilityType::FullyCompressible) {
+                Abort("erf.core_feedback needs fully compressible levels");
+            }
+        }
+        if (core_feedback_band < 1 || core_feedback_taper < 0) {
+            Abort("erf.core_feedback_band must be >= 1 and erf.core_feedback_taper >= 0");
+        }
     }
 }
 

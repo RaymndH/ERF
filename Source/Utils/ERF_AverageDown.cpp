@@ -114,7 +114,7 @@ ERF::AverageDownTo (int crse_lev, int scomp, int ncomp, bool do_full_state_and_m
         AMREX_ALWAYS_ASSERT(ncomp > 0);
         AMREX_ALWAYS_ASSERT(scomp + ncomp <= vars_new[crse_lev][Vars::cons].nComp());
     }
-    AMREX_ALWAYS_ASSERT(solverChoice.coupling_type == CouplingType::TwoWay);
+    AMREX_ALWAYS_ASSERT(solverChoice.coupling_type == CouplingType::TwoWay || core_feedback);
 
     // Immersed forcing with erf.if_average_down = fluid_mass: each level forces its own solid
     // and partial cells, so the fine cells are weighted by their fluid mass and coarse cells that
@@ -615,6 +615,8 @@ ERF::AverageDownMoistStateTo (int crse_lev)
 bool
 ERF::fine_volume_average (int crse_lev) const
 {
+    // One-way levels do not get average_down_detJ, so their coarse volumes are their own
+    if (core_feedback && SolverChoice::mesh_type != MeshType::ConstantDz) { return true; }
     return SolverChoice::mesh_type != MeshType::VariableDz &&
            SolverChoice::terrain_type != TerrainType::EB &&
            has_nonunit_mapfac(crse_lev+1);
@@ -684,5 +686,134 @@ ERF::average_down_detJ (int crse_lev)
                 dJ_arr(i,j,k) = v_arr(i,j,k) * (mfx_arr(i,j,0)*mfy_arr(i,j,0));
             }
         });
+    }
+}
+
+// The weight of the fine average in coarse column (i,j), see ERF::core_feedback_from_finer
+struct CoreFeedbackWeight
+{
+    int ilo, ihi, jlo, jhi, band, taper;
+
+    AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+    Real operator() (int i, int j) const noexcept
+    {
+        const int d = amrex::min(amrex::min(i-ilo, ihi-i), amrex::min(j-jlo, jhi-j)) - band + 1;
+        if (d <= 0)     { return Real(0.0); }
+        if (d >  taper) { return Real(1.0); }
+        const Real x = Real(d) / Real(taper+1);
+        return x*x*(Real(3.0) - Real(2.0)*x);
+    }
+};
+
+/**
+ * One-way coupling with erf.core_feedback: level crse_lev takes the average of level crse_lev+1 in
+ * the core of the refined region only.
+ *
+ *   q_c = q_own + w (q_avg - q_own),
+ *
+ * with q_avg what AverageDownTo gives, for the conserved state and the velocities.  w depends on
+ * (i,j) alone, so whole columns are treated alike: it is zero in the core_feedback_band coarse cells
+ * next to the lateral coarse/fine faces, rises smoothly to one over the next core_feedback_taper
+ * cells, and is one inside.  Where w is zero the coarse level keeps its own values bit for bit.
+ * Nothing is refluxed, so mass and rho theta are not conserved exactly; what the blend adds is
+ * summed and printed.
+ *
+ * @param[in] crse_lev coarse level (< finest_level)
+ */
+void
+ERF::core_feedback_from_finer (int crse_lev)
+{
+    BL_PROFILE("ERF::core_feedback_from_finer()");
+    AMREX_ALWAYS_ASSERT(core_feedback && crse_lev < finest_level);
+
+    // The refined region in coarse cells: one rectangle, over the full height
+    const BoxArray cba = amrex::coarsen(grids[crse_lev+1], refRatio(crse_lev));
+    const Box region = cba.minimalBox();
+    const Box& domain = geom[crse_lev].Domain();
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(cba.numPts() == region.numPts() &&
+                                     region.smallEnd(2) == domain.smallEnd(2) &&
+                                     region.bigEnd(2)   == domain.bigEnd(2),
+        "erf.core_feedback needs a refined level that is one rectangle over the full height");
+    const int ilo = region.smallEnd(0), ihi = region.bigEnd(0);
+    const int jlo = region.smallEnd(1), jhi = region.bigEnd(1);
+    const int band  = core_feedback_band;
+    const int taper = core_feedback_taper;
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(2*(band+taper) < amrex::min(region.length(0), region.length(1)),
+        "erf.core_feedback_band + erf.core_feedback_taper leave no core in the refined region");
+    const CoreFeedbackWeight weight{ilo, ihi, jlo, jhi, band, taper};
+
+    auto& vars = vars_new[crse_lev];
+    const int ncomp = vars[Vars::cons].nComp();
+    MultiFab own[Vars::NumTypes];
+    for (int v = 0; v < Vars::NumTypes; ++v) {
+        own[v].define(vars[v].boxArray(), vars[v].DistributionMap(), vars[v].nComp(), 0);
+        MultiFab::Copy(own[v], vars[v], 0, 0, vars[v].nComp(), 0);
+    }
+
+    AverageDownTo(crse_lev, 0, ncomp);
+
+    // The conserved state, and what the blend adds to the level's mass and rho theta
+    const bool use_detJ = (SolverChoice::mesh_type != MeshType::ConstantDz);
+    ReduceOps<ReduceOpSum,ReduceOpSum> reduce_op;
+    ReduceData<double,double> reduce_data(reduce_op);
+    using ReduceTuple = typename decltype(reduce_data)::Type;
+    for (MFIter mfi(vars[Vars::cons], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+        const Box& bx = mfi.tilebox();
+        const auto q   = vars[Vars::cons].array(mfi);
+        const auto q0  = own[Vars::cons].const_array(mfi);
+        const auto mfx = mapfac[crse_lev][MapFacType::m_x]->const_array(mfi);
+        const auto mfy = mapfac[crse_lev][MapFacType::m_y]->const_array(mfi);
+        const auto dJ  = (use_detJ) ? detJ_cc[crse_lev]->const_array(mfi) : Array4<const Real>{};
+        ParallelFor(bx, ncomp, [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
+        {
+            const Real w = weight(i,j);
+            q(i,j,k,n) = (w == zero) ? q0(i,j,k,n) : q0(i,j,k,n) + w*(q(i,j,k,n) - q0(i,j,k,n));
+        });
+        reduce_op.eval(bx, reduce_data, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept -> ReduceTuple
+        {
+            const double vol = double((use_detJ) ? dJ(i,j,k) : one) / (double(mfx(i,j,0))*double(mfy(i,j,0)));
+            return { vol*(double(q(i,j,k,Rho_comp))      - double(q0(i,j,k,Rho_comp))),
+                     vol*(double(q(i,j,k,RhoTheta_comp)) - double(q0(i,j,k,RhoTheta_comp))) };
+        });
+    }
+
+    // The velocities, with the mean weight of the two columns beside a face
+    for (int v = Vars::xvel; v <= Vars::zvel; ++v) {
+        const int di = (v == Vars::xvel) ? 1 : 0;
+        const int dj = (v == Vars::yvel) ? 1 : 0;
+        for (MFIter mfi(vars[v], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box& bx = mfi.tilebox();
+            const auto q  = vars[v].array(mfi);
+            const auto q0 = own[v].const_array(mfi);
+            ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                const Real w = Real(0.5) * (weight(i,j) + weight(i-di,j-dj));
+                q(i,j,k) = (w == zero) ? q0(i,j,k) : q0(i,j,k) + w*(q(i,j,k) - q0(i,j,k));
+            });
+        }
+    }
+
+    // The momenta go with the blended velocities and density
+    vars[Vars::cons].FillBoundary(geom[crse_lev].periodicity());
+    VelocityToMomentum(vars[Vars::xvel], IntVect(0), vars[Vars::yvel], IntVect(0),
+                       vars[Vars::zvel], IntVect(0), vars[Vars::cons],
+                       rU_new[crse_lev], rV_new[crse_lev], rW_new[crse_lev],
+                       domain, domain_bcs_type);
+
+    const auto dx = geom[crse_lev].CellSizeArray();
+    const double dvol = double(dx[0])*double(dx[1])*double(dx[2]);
+    const ReduceTuple hv = reduce_data.value(reduce_op);
+    double added[2] = {amrex::get<0>(hv)*dvol, amrex::get<1>(hv)*dvol};
+    ParallelDescriptor::ReduceRealSum(added, 2);
+    if (core_feedback_added.size() <= crse_lev) {
+        core_feedback_added.resize(finest_level, std::array<double,2>{0.0, 0.0});
+    }
+    core_feedback_added[crse_lev][0] += added[0];
+    core_feedback_added[crse_lev][1] += added[1];
+    if (core_feedback_log_int > 0 && istep[crse_lev] % core_feedback_log_int == 0) {
+        Print() << "Core feedback onto level " << crse_lev << " at time " << t_new[crse_lev]
+                << ": this step mass " << added[0] << " kg, rho theta " << added[1]
+                << " K kg; in total " << core_feedback_added[crse_lev][0] << " kg, "
+                << core_feedback_added[crse_lev][1] << " K kg" << std::endl;
     }
 }

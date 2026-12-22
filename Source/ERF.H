@@ -844,6 +844,10 @@ public:
     // has caught up with level lev (ERF.cpp)
     void synchronize_with_finer (int lev);
 
+    // One-way coupling with erf.core_feedback: blend the average of level lev+1 into level lev in
+    // the core of the refined region only, once level lev+1 has caught up (Utils/ERF_AverageDown.cpp)
+    void core_feedback_from_finer (int lev);
+
     // Defined only in ERF_SBM_AMR_QUALIFICATION builds
     // (Microphysics/SBM/ERF_SBMAMRQualification.cpp); public because they
     // launch device lambdas.
@@ -2288,6 +2292,17 @@ private:
     //    its base state averages to the coarse base state whatever the two levels' heights.
     //    Off by default.
     bool perturbational_avgdown{false};
+
+    // erf.core_feedback (with erf.coupling_type = OneWay): the coarse level takes the average of
+    //    the fine level in the core of the refined region only.  In coarse cells, counted inward
+    //    from the lateral coarse/fine faces: no feedback over core_feedback_band cells, then a
+    //    smooth ramp from 0 to 1 over core_feedback_taper cells.  Off by default.
+    bool core_feedback{false};
+    int core_feedback_band{5};
+    int core_feedback_taper{5};
+    int core_feedback_log_int{25};
+    // Mass [kg] and rho theta [K kg] the feedback has added to each level since the start or restart
+    amrex::Vector<std::array<double,2>> core_feedback_added;
     amrex::Vector<ERFFillPatcher> FPr_c;
     amrex::Vector<ERFFillPatcher> FPr_u;
     amrex::Vector<ERFFillPatcher> FPr_v;

@@ -412,6 +412,8 @@ ERF::timeStep (int lev, double time, int /*iteration*/)
         // the flux register of their interface.  Level 0 is synchronized in post_timestep.
         if (solverChoice.coupling_type == CouplingType::TwoWay && lev > 0) {
             synchronize_with_finer(lev);
+        } else if (core_feedback && lev > 0) {
+            core_feedback_from_finer(lev);
         }
 #ifdef ERF_USE_FIRE
         // A fire on a finer level has reached this time too; its fields take the same time
