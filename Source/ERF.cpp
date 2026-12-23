@@ -6337,8 +6337,8 @@ ERF::ParameterSanityChecks ()
                 Abort("erf.core_feedback needs fully compressible levels");
             }
         }
-        if (core_feedback_band < 1 || core_feedback_taper < 0) {
-            Abort("erf.core_feedback_band must be >= 1 and erf.core_feedback_taper >= 0");
+        if (core_feedback_band < 0 || core_feedback_taper < 0) {
+            Abort("erf.core_feedback_band and erf.core_feedback_taper must be >= 0");
         }
     }
 }

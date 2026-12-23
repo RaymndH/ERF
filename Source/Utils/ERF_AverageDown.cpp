@@ -777,7 +777,10 @@ ERF::core_feedback_from_finer (int crse_lev)
         });
     }
 
-    // The velocities, with the mean weight of the two columns beside a face
+    // The velocities, with the mean weight of the two columns beside a face.  With no band the
+    // coarse/fine faces themselves take the fine average too, as under two-way coupling: there
+    // the larger of the two weights (band = taper = 0 is two-way coupling without the reflux)
+    const bool cover_edge = (band == 0);
     for (int v = Vars::xvel; v <= Vars::zvel; ++v) {
         const int di = (v == Vars::xvel) ? 1 : 0;
         const int dj = (v == Vars::yvel) ? 1 : 0;
@@ -787,7 +790,9 @@ ERF::core_feedback_from_finer (int crse_lev)
             const auto q0 = own[v].const_array(mfi);
             ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
             {
-                const Real w = Real(0.5) * (weight(i,j) + weight(i-di,j-dj));
+                const Real w1 = weight(i,j);
+                const Real w2 = weight(i-di,j-dj);
+                const Real w = (cover_edge) ? amrex::max(w1, w2) : Real(0.5) * (w1 + w2);
                 q(i,j,k) = (w == zero) ? q0(i,j,k) : q0(i,j,k) + w*(q(i,j,k) - q0(i,j,k));
             });
         }
