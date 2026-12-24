@@ -437,6 +437,7 @@ NOAHMP::Init (const int& lev,
                                     ? namelist_names_setup_file(lev) : false;
     m_has_nc_file = noahmp_level_runs_driver(lev, has_init_file, m_idealized_init,
                                              namelist_names_setup);
+    if (lev > 0 && m_land_from_level0) { m_has_nc_file = false; }
     if (lev > 0) {
         Print() << "Noah-MP at level " << lev << ": "
                 << (m_has_nc_file ? "runs the land model on its own setup file"
